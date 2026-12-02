@@ -3,3 +3,5 @@
 # tsc
 /TraeAccounts
 /logs/
+# runtime cache (DPAPI-wrapped protector keys, never commit)
+/.cache/

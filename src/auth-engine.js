@@ -613,6 +613,7 @@ module.exports = {
     doRefresh,
     doWhoami,
     decryptAuth,
+    encryptAuth,
     readAccountFile
 };
 
