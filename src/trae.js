@@ -14,9 +14,25 @@ const readline = require('readline');
 const { spawnSync } = require('child_process');
 const engine = require('./auth-engine');
 const wbEngine = require('./workbuddy-engine');
+const net = require('./net');
+const { formatNumber, buildReport } = require('./report');
+const { VENDOR_TRAE, VENDOR_WORKBUDDY, VENDOR_LABEL } = require('./vendors');
+const {
+    DATA_DIR,
+    accountFiles,
+    nextAccountName,
+    readJson,
+    vendorOf,
+    countAccounts,
+    accountCountLabel,
+    isValidAccountName,
+    backupAccountFiles,
+    deleteAccount,
+    renameAccount,
+    listAccounts
+} = require('./accounts');
 
 const ROOT = path.join(__dirname, '..');
-const DATA_DIR = path.join(ROOT, 'TraeAccounts');
 const LOG_DIR = path.join(ROOT, 'logs');
 const LOG_FILE = path.join(LOG_DIR, 'TraeSignCenter.log');
 
@@ -24,10 +40,6 @@ const API_BASE = 'https://api.trae.cn/trae/api/v2/ug/checkin_credits';
 const API_ENTITLEMENT = 'https://api.trae.cn/trae/api/v2/pay/user_current_entitlement_list';
 const REQ_SOURCE = 1;
 const AUTH_KEY = 'iCubeAuthInfo://icube.cloudide';
-
-const VENDOR_TRAE = 'trae';
-const VENDOR_WORKBUDDY = 'workbuddy';
-const VENDOR_LABEL = { trae: 'Trae CN', workbuddy: 'WorkBuddy' };
 
 // WorkBuddy 客户端登录态目录（用于「提取信息」入口展示与解密）
 const WB_CLIENT_AUTH_DIR = path.join(process.env.LOCALAPPDATA || '', 'CodeBuddyExtension', 'Data', 'Public', 'auth');
@@ -114,10 +126,20 @@ function ensureDirs() {
     fs.mkdirSync(LOG_DIR, { recursive: true });
 }
 
+const MAX_LOG_BYTES = 2 * 1024 * 1024;
+const MAX_LOG_BACKUPS = 3;
+
+// 超过 2MB 时轮转：当前日志 -> .1，旧的依次后移，最多保留 3 份
 function trimLog() {
-    if (fs.existsSync(LOG_FILE) && fs.statSync(LOG_FILE).size > 2 * 1024 * 1024) {
-        fs.writeFileSync(LOG_FILE, '');
-    }
+    if (!fs.existsSync(LOG_FILE) || fs.statSync(LOG_FILE).size <= MAX_LOG_BYTES) return;
+    try {
+        fs.rmSync(`${LOG_FILE}.${MAX_LOG_BACKUPS}`, { force: true });
+        for (let i = MAX_LOG_BACKUPS - 1; i >= 1; i--) {
+            const from = `${LOG_FILE}.${i}`;
+            if (fs.existsSync(from)) fs.renameSync(from, `${LOG_FILE}.${i + 1}`);
+        }
+        fs.renameSync(LOG_FILE, `${LOG_FILE}.1`);
+    } catch (e) { /* 轮转失败时忽略，不影响签到 */ }
 }
 
 function stamp(date) {
@@ -137,62 +159,11 @@ function log(message, color) {
 }
 
 // ---------------- 通用工具 ----------------
-function formatNumber(value, digits) {
-    return Number(value || 0).toLocaleString('en-US', {
-        minimumFractionDigits: digits,
-        maximumFractionDigits: digits
-    });
-}
-
 function formatLocal(iso) {
     const d = new Date(iso);
     if (isNaN(d.getTime())) return iso;
     const s = stamp(d);
     return s.full.slice(0, 16);
-}
-
-function accountFiles() {
-    if (!fs.existsSync(DATA_DIR)) return [];
-    return fs.readdirSync(DATA_DIR)
-        .filter(name => name.toLowerCase().endsWith('.json') && !name.toLowerCase().endsWith('.device.json'))
-        .sort()
-        .map(name => path.join(DATA_DIR, name));
-}
-
-function nextAccountName() {
-    let max = 0;
-    for (const file of accountFiles()) {
-        const m = path.basename(file).match(/^号(\d+)\.json$/);
-        if (m) max = Math.max(max, Number(m[1]));
-    }
-    return `号${max + 1}`;
-}
-
-function readJson(file) {
-    try {
-        return JSON.parse(fs.readFileSync(file, 'utf8'));
-    } catch (e) {
-        return null;
-    }
-}
-
-// 账号归属：旧账号文件没有标记，一律视为 Trae
-function vendorOf(file) {
-    const data = readJson(file) || {};
-    return data.signCenterVendor === VENDOR_WORKBUDDY ? VENDOR_WORKBUDDY : VENDOR_TRAE;
-}
-
-function countAccounts() {
-    const count = { trae: 0, workbuddy: 0 };
-    for (const file of accountFiles()) count[vendorOf(file)]++;
-    return count;
-}
-
-function accountCountLabel() {
-    const count = countAccounts();
-    const total = count.trae + count.workbuddy;
-    if (total === 0) return '0';
-    return `${total}（Trae CN ${count.trae} / WorkBuddy ${count.workbuddy}）`;
 }
 
 function lastCheckinLabel() {
@@ -216,24 +187,20 @@ function randomHex(length) {
 // 添加账号 ----------------
 const BACK = Symbol('back');
 
-async function addTraeAccount() {
-    section('Trae CN - 添加账号');
-    const defaultName = nextAccountName();
-    let name;
-
+// 名称输入 + 重名确认；返回 name、BACK（输入 0）或 false（中断）
+async function promptNewAccountName(defaultName) {
     while (true) {
         const input = await ask(`  请输入账号备注名（0 返回上一步，直接回车使用 ${defaultName}）: `);
         if (rlClosed) return false;
         if (input === '0') return BACK;
-        name = input || defaultName;
 
-        if (/[\\/:*?"<>|]/.test(name)) {
+        const name = input || defaultName;
+        if (!isValidAccountName(name)) {
             fail('名称包含非法字符 \\ / : * ? " < > |，请重新输入。');
             continue;
         }
 
-        const exists = fs.existsSync(path.join(DATA_DIR, `${name}.json`));
-        if (exists) {
+        if (fs.existsSync(path.join(DATA_DIR, `${name}.json`))) {
             const answer = await ask(`  账号 [${name}] 已存在，是否覆盖登录态？(y/N，0 重新输入): `);
             if (rlClosed) return false;
             if (answer === '0') continue;
@@ -241,9 +208,17 @@ async function addTraeAccount() {
                 warn(`已跳过 ${name}，请换一个名称。`);
                 continue;
             }
+            backupAccountFiles(name);
+            note('已备份原账号文件到 TraeAccounts\\.backup');
         }
-        break;
+        return name;
     }
+}
+
+async function addTraeAccount() {
+    section('Trae CN - 添加账号');
+    const name = await promptNewAccountName(nextAccountName());
+    if (name === false || name === BACK) return name;
 
     const file = path.join(DATA_DIR, `${name}.json`);
 
@@ -273,32 +248,8 @@ async function addTraeAccount() {
 
 async function addWorkBuddyAccount() {
     section('WorkBuddy - 添加账号');
-    const defaultName = nextAccountName();
-    let name;
-
-    while (true) {
-        const input = await ask(`  请输入账号备注名（0 返回上一步，直接回车使用 ${defaultName}）: `);
-        if (rlClosed) return false;
-        if (input === '0') return BACK;
-        name = input || defaultName;
-
-        if (/[\\/:*?"<>|]/.test(name)) {
-            fail('名称包含非法字符 \\ / : * ? " < > |，请重新输入。');
-            continue;
-        }
-
-        const exists = fs.existsSync(path.join(DATA_DIR, `${name}.json`));
-        if (exists) {
-            const answer = await ask(`  账号 [${name}] 已存在，是否覆盖登录态？(y/N，0 重新输入): `);
-            if (rlClosed) return false;
-            if (answer === '0') continue;
-            if (!/^y/i.test(answer)) {
-                warn(`已跳过 ${name}，请换一个名称。`);
-                continue;
-            }
-        }
-        break;
-    }
+    const name = await promptNewAccountName(nextAccountName());
+    if (name === false || name === BACK) return name;
 
     const file = path.join(DATA_DIR, `${name}.json`);
 
@@ -598,6 +549,9 @@ async function extractWorkBuddyInfo() {
         }
         if (!name) continue;
 
+        const backups = backupAccountFiles(name);
+        if (backups.length > 0) note(`已备份原文件到 TraeAccounts\\.backup（${backups.length} 个）`);
+
         const file = path.join(DATA_DIR, `${name}.json`);
         wbEngine.saveClientSession(file, chosen.auth, chosen.account, chosen.file);
 
@@ -687,6 +641,9 @@ async function extractTraeInfo() {
         }
         if (!name) continue;
 
+        const backups = backupAccountFiles(name);
+        if (backups.length > 0) note(`已备份原文件到 TraeAccounts\\.backup（${backups.length} 个）`);
+
         const accountFile = path.join(DATA_DIR, `${name}.json`);
         const deviceFile = path.join(DATA_DIR, `${name}.device.json`);
 
@@ -729,12 +686,11 @@ async function apiPost(url, token, region, deviceId, machineId) {
     if (region) headers['X-User-Region'] = region;
 
     try {
-        const res = await fetch(url, {
+        const { text } = await net.fetchText(url, {
             method: 'POST',
             headers,
             body: JSON.stringify({ req_source: REQ_SOURCE })
         });
-        const text = await res.text();
         try {
             return JSON.parse(text);
         } catch (e) {
@@ -957,6 +913,22 @@ async function applyWorkBuddyCredits(storage, v) {
     }
 }
 
+// 提取自客户端的账号：过期/失效时从客户端重新取一次，成功则覆盖本账号文件
+async function reextractClientAccount(file, storage) {
+    try {
+        const expectedUid = String(((storage && storage.workBuddy && storage.workBuddy.account) || {}).uid || '');
+        const sessions = await wbEngine.extractClientSessions();
+        const match = sessions.find(item => String((item.account && item.account.uid) || '') === expectedUid);
+        if (!match) return null;
+
+        wbEngine.saveClientSession(file, match.auth, match.account, match.file);
+        const next = readJson(file);
+        return { storage: next, auth: wbEngine.readAuth(next) };
+    } catch (e) {
+        return null;
+    }
+}
+
 async function checkWorkBuddyAccount(file, v, index, total) {
     const fileName = path.basename(file);
     log(`[${index}/${total}] [${VENDOR_LABEL[VENDOR_WORKBUDDY]}] ${fileName}`, cyan);
@@ -978,20 +950,28 @@ async function checkWorkBuddyAccount(file, v, index, total) {
         const expireAt = Number(auth.expiresAt || 0);
         if (expireAt && expireAt <= Date.now()) {
             if (isClientSource) {
-                log('  -> 登录态已过期（提取自客户端），请重新执行「4. 提取信息」或重新登录', red);
-                v.failed++;
-                return;
-            }
-            log('  -> 登录态已过期，正在自动续期...', yellow);
-            try {
-                await wbEngine.doRefresh({ file });
-                storage = readJson(file);
-                auth = wbEngine.readAuth(storage);
-                log('  -> 续期成功', green);
-            } catch (e) {
-                log(`  -> 续期失败: ${e.message}`, red);
-                v.failed++;
-                return;
+                log('  -> 登录态已过期（提取自客户端），正在尝试从客户端重新提取...', yellow);
+                const refreshed = await reextractClientAccount(file, storage);
+                if (!refreshed) {
+                    log('  -> 重新提取失败，请打开 WorkBuddy 客户端后执行「4. 提取信息」', red);
+                    v.failed++;
+                    return;
+                }
+                storage = refreshed.storage;
+                auth = refreshed.auth;
+                log('  -> 已从客户端重新提取登录态', green);
+            } else {
+                log('  -> 登录态已过期，正在自动续期...', yellow);
+                try {
+                    await wbEngine.doRefresh({ file });
+                    storage = readJson(file);
+                    auth = wbEngine.readAuth(storage);
+                    log('  -> 续期成功', green);
+                } catch (e) {
+                    log(`  -> 续期失败: ${e.message}`, red);
+                    v.failed++;
+                    return;
+                }
             }
         } else if (expireAt && expireAt < Date.now() + 12 * 3600 * 1000) {
             if (isClientSource) {
@@ -1010,6 +990,21 @@ async function checkWorkBuddyAccount(file, v, index, total) {
         }
 
         let status = await workBuddyStatus(storage);
+
+        // 客户端提取的账号令牌可能已被客户端轮换，失效时自动重新提取一次
+        if ((!status || Number(status.code) !== 0) && isClientSource) {
+            log('  -> 登录态可能已失效，正在尝试从客户端重新提取...', yellow);
+            const refreshed = await reextractClientAccount(file, storage);
+            if (refreshed) {
+                storage = refreshed.storage;
+                auth = refreshed.auth;
+                status = await workBuddyStatus(storage);
+                if (status && Number(status.code) === 0) {
+                    log('  -> 已从客户端重新提取登录态', green);
+                }
+            }
+        }
+
         if (!status) {
             log('  -> 查询签到状态失败，请检查网络后重试', red);
             v.failed++;
@@ -1017,6 +1012,9 @@ async function checkWorkBuddyAccount(file, v, index, total) {
         }
         if (Number(status.code) !== 0) {
             log(`  -> 查询签到状态异常: ${status.msg || '未知错误'}`, red);
+            if (isClientSource) {
+                log('  -> 客户端登录态可能已更新，请重新执行「4. 提取信息」', yellow);
+            }
             v.failed++;
             return;
         }
@@ -1088,36 +1086,58 @@ function emptyVendorStats() {
     };
 }
 
-// 按显示宽度居中（中文/emoji 占 2 列）
-function visualWidth(text) {
-    let width = 0;
-    for (const ch of text) {
-        const code = ch.codePointAt(0);
-        const wide = code >= 0x1F300
-            || /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6]/.test(ch);
-        width += wide ? 2 : 1;
+// ---------------- 并发锁 ----------------
+const CACHE_DIR = path.join(ROOT, '.cache');
+const LOCK_FILE = path.join(CACHE_DIR, 'checkin.lock');
+const LOCK_STALE_MS = 10 * 60 * 1000;
+
+// 手动签到与开机计划任务可能同时运行，同时刷新同一账号会互相顶掉登录态
+function acquireCheckinLock() {
+    fs.mkdirSync(CACHE_DIR, { recursive: true });
+    for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+            const fd = fs.openSync(LOCK_FILE, 'wx');
+            fs.writeSync(fd, JSON.stringify({ pid: process.pid, at: Date.now() }));
+            fs.closeSync(fd);
+
+            let released = false;
+            return {
+                release() {
+                    if (released) return;
+                    released = true;
+                    try { fs.unlinkSync(LOCK_FILE); } catch (e) { /* 已被清理 */ }
+                }
+            };
+        } catch (e) {
+            if (e.code !== 'EEXIST') return null;
+
+            let holder = null;
+            try { holder = JSON.parse(fs.readFileSync(LOCK_FILE, 'utf8')); } catch (err) { /* 损坏按过期处理 */ }
+            const age = Date.now() - Number(holder && holder.at ? holder.at : 0);
+            if (age > LOCK_STALE_MS) {
+                try { fs.unlinkSync(LOCK_FILE); } catch (err) { /* 忽略 */ }
+                continue;
+            }
+            return null;
+        }
     }
-    return width;
-}
-
-function centerText(text, width) {
-    const pad = Math.max(0, Math.floor((width - visualWidth(text)) / 2));
-    return ' '.repeat(pad) + text;
-}
-
-function vendorReportLines(vendor, v) {
-    const pool = vendor === VENDOR_TRAE ? v.amount : v.creditTotal;
-    const used = vendor === VENDOR_TRAE ? v.consumed : v.creditUsed;
-    const remain = vendor === VENDOR_TRAE ? v.remain : v.creditRemain;
-
-    return [
-        `  [${VENDOR_LABEL[vendor]}]`,
-        `  账号分布 : 共 ${v.total} 个 | 本次新签 ${v.newChecked} | 今日已签 ${v.alreadyChecked} | 异常 ${v.failed}`,
-        `  积分概览 : 总池 ${formatNumber(pool, 2)} | 消耗 ${formatNumber(used, 2)} | 剩余 ${formatNumber(remain, 2)}`
-    ];
+    return null;
 }
 
 async function runCheckin() {
+    const lock = acquireCheckinLock();
+    if (!lock) {
+        warn('另一个签到进程正在运行，本次跳过（避免同时刷新登录态）。');
+        return null;
+    }
+    try {
+        return await runCheckinLocked();
+    } finally {
+        lock.release();
+    }
+}
+
+async function runCheckinLocked() {
     ensureDirs();
     trimLog();
 
@@ -1147,32 +1167,7 @@ async function runCheckin() {
 
     const seconds = ((Date.now() - startedAt) / 1000).toFixed(1);
     const failedTotal = stats.trae.failed + stats.workbuddy.failed;
-    const activeVendors = [VENDOR_TRAE, VENDOR_WORKBUDDY].filter(v => stats[v].total > 0);
-    const totals = {
-        total: stats.trae.total + stats.workbuddy.total,
-        newChecked: stats.trae.newChecked + stats.workbuddy.newChecked,
-        already: stats.trae.alreadyChecked + stats.workbuddy.alreadyChecked,
-        failed: failedTotal,
-        pool: stats.trae.amount + stats.workbuddy.creditTotal,
-        used: stats.trae.consumed + stats.workbuddy.creditUsed,
-        remain: stats.trae.remain + stats.workbuddy.creditRemain
-    };
-
-    const reportWidth = 50;
-    const reportRule = '='.repeat(reportWidth);
-    const reportDivider = '  ' + '-'.repeat(reportWidth - 2);
-
-    const reportLines = ['', reportRule, centerText('📅 今日签到报表', reportWidth), reportRule];
-    activeVendors.forEach((vendor, i) => {
-        if (i > 0) reportLines.push(reportDivider);
-        reportLines.push(...vendorReportLines(vendor, stats[vendor]));
-    });
-    reportLines.push(reportDivider);
-    reportLines.push(`  [合计] 账号 ${totals.total} | 本次新签 ${totals.newChecked} | 今日已签 ${totals.already} | 异常 ${totals.failed}`);
-    reportLines.push(`         总池 ${formatNumber(totals.pool, 2)} | 消耗 ${formatNumber(totals.used, 2)} | 剩余 ${formatNumber(totals.remain, 2)}`);
-    reportLines.push(reportRule);
-    reportLines.push('');
-    const report = reportLines.join('\n');
+    const report = buildReport(stats, failedTotal);
 
     console.log(cyan(report));
     fs.appendFileSync(LOG_FILE, report + '\r\n', 'utf8');
@@ -1255,6 +1250,107 @@ async function taskMenu() {
     runTaskScript(script);
 }
 
+// ---------------- 管理账号 ----------------
+function accountMetaLine(item) {
+    const vendor = VENDOR_LABEL[item.vendor] || item.vendor;
+    const updated = item.updatedAt ? formatLocal(item.updatedAt) : stamp(item.mtime).full.slice(0, 16);
+    const uid = item.uid ? `  UID ${item.uid}` : '';
+    return `${item.name}  [${vendor}]  更新 ${updated}${uid}`;
+}
+
+async function manageOneAccount(item) {
+    while (true) {
+        section(`账号 ${item.name}`);
+
+        const fileNames = [path.join(DATA_DIR, `${item.name}.json`)];
+        if (item.vendor === VENDOR_TRAE) fileNames.push(path.join(DATA_DIR, `${item.name}.device.json`));
+
+        note(`平台     : ${VENDOR_LABEL[item.vendor] || item.vendor}`);
+        if (item.uid) note(`用户ID   : ${item.uid}`);
+        note(`更新于   : ${item.updatedAt ? formatLocal(item.updatedAt) : stamp(item.mtime).full.slice(0, 16)}`);
+        note(`文件     : ${fileNames.filter(f => fs.existsSync(f)).map(f => path.basename(f)).join('、') || '（缺失）'}`);
+        console.log('');
+        console.log('  1. 重命名');
+        console.log('  2. 删除');
+        console.log('  0. 返回');
+
+        const choice = await ask('  请选择 [0-2]: ');
+        if (rlClosed || choice === '0' || choice === '') return;
+
+        if (choice === '1') {
+            const input = await ask(`  请输入新名称（0 返回上一步，直接回车保持 ${item.name}）: `);
+            if (rlClosed) return;
+            if (input === '0') continue;
+
+            const newName = normalizeAccountName(input) || item.name;
+            if (newName === item.name) {
+                warn('名称未变化。');
+                continue;
+            }
+
+            try {
+                backupAccountFiles(item.name);
+                renameAccount(item.name, newName);
+                ok(`已重命名: ${item.name} -> ${newName}`);
+                item.name = newName;
+            } catch (e) {
+                fail(`重命名失败: ${e.message}`);
+            }
+            continue;
+        }
+
+        if (choice === '2') {
+            const answer = await ask(`  确认删除账号 [${item.name}]？删除前会自动备份。(y/N): `);
+            if (rlClosed) return;
+            if (!/^y/i.test(answer)) {
+                warn('已取消。');
+                continue;
+            }
+
+            try {
+                const backups = deleteAccount(item.name);
+                ok(`已删除账号 [${item.name}]，已备份 ${backups.length} 个文件到 TraeAccounts\\.backup`);
+                return;
+            } catch (e) {
+                fail(`删除失败: ${e.message}`);
+            }
+            continue;
+        }
+
+        warn('无效选项，请输入 0、1 或 2。');
+    }
+}
+
+async function manageAccounts() {
+    while (true) {
+        const list = listAccounts();
+
+        section('账号管理');
+        if (list.length === 0) {
+            warn('当前没有账号。');
+            await ask('  按回车返回（0 返回主菜单）: ');
+            return;
+        }
+
+        list.forEach((item, i) => {
+            console.log(`  ${i + 1}. ${accountMetaLine(item)}`);
+        });
+        console.log('');
+        console.log('  0. 返回主菜单');
+
+        const input = await ask(`  请选择要管理的账号 [1-${list.length}]（0 返回）: `);
+        if (rlClosed || input === '0' || input === '') return;
+
+        const index = Number(input);
+        if (!Number.isInteger(index) || index < 1 || index > list.length) {
+            warn('序号无效，请重新输入。');
+            continue;
+        }
+
+        await manageOneAccount(list[index - 1]);
+    }
+}
+
 // ---------------- 菜单 ----------------
 function renderMenu() {
     banner('签到中心（Trae CN / WorkBuddy）');
@@ -1265,6 +1361,7 @@ function renderMenu() {
     console.log('  2. 立即签到');
     console.log('  3. 开机自动签到');
     console.log('  4. 提取信息（客户端登录态）');
+    console.log('  5. 管理账号');
     console.log('  0. 退出');
     console.log('');
 }
@@ -1272,7 +1369,7 @@ function renderMenu() {
 async function menu() {
     while (true) {
         renderMenu();
-        const choice = await ask('  请选择 [0-4]: ');
+        const choice = await ask('  请选择 [0-5]: ');
         if (rlClosed) break;
         if (choice === '0' || choice === 'q') break;
 
@@ -1284,8 +1381,10 @@ async function menu() {
             await taskMenu();
         } else if (choice === '4') {
             await extractAccountInfo();
+        } else if (choice === '5') {
+            await manageAccounts();
         } else {
-            warn('无效选项，请输入 0、1、2、3 或 4。');
+            warn('无效选项，请输入 0、1、2、3、4 或 5。');
             continue;
         }
     }
@@ -1313,7 +1412,10 @@ async function main() {
         return;
     }
     if (args.includes('--checkin')) {
-        await runCheckin();
+        const stats = await runCheckin();
+        if (stats && stats.trae.failed + stats.workbuddy.failed > 0) {
+            process.exitCode = 1;
+        }
         if (args.includes('--pause')) {
             await waitAnyKey(gray('\n  按任意键关闭...'));
         }

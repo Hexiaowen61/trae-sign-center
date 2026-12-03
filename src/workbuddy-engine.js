@@ -28,6 +28,7 @@ const os = require('os');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
 const engine = require('./auth-engine');
+const net = require('./net');
 
 const CONFIG = {
     host: 'https://www.workbuddy.cn',
@@ -71,18 +72,17 @@ function writeJson(file, data) {
 
 // ---------------- HTTP ----------------
 async function request(url, options) {
-    let res;
+    let result;
     try {
-        res = await fetch(url, options);
+        result = await net.fetchText(url, options);
     } catch (e) {
-        throw fail('http', 'NETWORK', '网络请求失败: ' + e.message);
+        throw fail('http', 'NETWORK', e.message);
     }
 
-    const text = await res.text();
     try {
-        return { status: res.status, json: JSON.parse(text) };
+        return { status: result.status, json: JSON.parse(result.text) };
     } catch (e) {
-        throw fail('http', String(res.status), '服务端返回了非 JSON 内容', text.slice(0, 200));
+        throw fail('http', String(result.status), '服务端返回了非 JSON 内容', result.text.slice(0, 200));
     }
 }
 

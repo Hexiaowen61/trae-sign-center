@@ -11,6 +11,9 @@
 - 🛡️ **虚拟设备隔离**：每个 Trae 账号拥有独立的设备标识，绕过“单设备单日只能签到一次”的限制。
 - 🔗 **复用客户端登录态**：本机 Trae CN / WorkBuddy 客户端已登录的账号都可直接提取（菜单 4），无需再走浏览器授权。
 - 📊 **分类统计报表**：签到结束后按平台分块汇总，两个平台字段完全一致：账号分布（共 N 个 / 本次新签 / 今日已签 / 异常）与积分概览（总池 / 消耗 / 剩余），末尾给出合计。
+- 🛠 **账号管理**：菜单 5 可查看、重命名、删除账号；覆盖或删除前自动备份到 `TraeAccounts\.backup`。
+- 🧱 **可靠性**：HTTP 请求统一 15 秒超时并自动重试；签到进程互斥锁避免并发抢占登录态；日志超过 2MB 自动轮转保留 3 份。
+- 🧪 **可测试**：`npm test` 覆盖加解密、报表合计、网络超时重试等核心逻辑。
 
 ## 📷 截图
 
@@ -23,22 +26,40 @@
 ## 📁 目录结构
 
 ```text
+├── .gitignore                        # 忽略账号、日志、缓存
+├── package.json                      # npm 脚本（start / checkin / test）
+├── readme.md
 ├── trae.cmd                          # 双击入口
 ├── src/
-│   ├── trae.js                       # 菜单与签到逻辑
-│   └── auth-engine.js                # 登录 / 续期引擎
+│   ├── trae.js                       # 菜单与签到流程
+│   ├── auth-engine.js                # Trae 登录 / 续期引擎
+│   ├── workbuddy-engine.js           # WorkBuddy 登录 / 续期 / 登录态解密
+│   ├── accounts.js                   # 账号文件、备份、重命名、删除
+│   ├── report.js                     # 报表与数字格式化
+│   ├── net.js                        # 统一 HTTP（超时 + 重试）
+│   └── vendors.js                    # 平台常量
 ├── scripts/
 │   ├── task-setup.ps1                # 注册计划任务
-│   └── task-remove.ps1               # 删除计划任务
-├── TraeAccounts/                     # 账号数据（自动生成）
-│   ├── 号1.json                      # 账号文件（Trae / WorkBuddy 登录态）
-│   ├── 号1.device.json               # Trae 独立设备信息（勿删；WorkBuddy 账号无此文件）
-│   ├── 号2.json
-│   └── 号2.device.json
-├── logs/
-│   └── TraeSignCenter.log            # 签到日志（自动生成）
+│   ├── task-remove.ps1               # 删除计划任务
+│   └── wb-memkey.ps1                 # WorkBuddy 登录态解密密钥定位
+├── test/
+│   ├── auth.test.js                  # 加解密测试
+│   ├── report.test.js                # 报表合计测试
+│   ├── net.test.js                   # 超时与重试测试
+│   └── accounts.test.js              # 账号名校验测试
 ├── readme.assets/
-└── readme.md
+│   └── index.png                     # 界面截图
+├── TraeAccounts/                     # 运行时生成，已忽略（文件按 号N 递增）
+│   ├── 号1.json                      # 账号文件（Trae / WorkBuddy 登录态）
+│   ├── 号1.device.json               # Trae 独立设备信息（WorkBuddy 账号无此文件）
+│   └── .backup/                      # 覆盖 / 删除前的自动备份
+├── logs/                             # 运行时生成，已忽略
+│   ├── TraeSignCenter.log            # 当前签到日志
+│   └── TraeSignCenter.log.1          # 超过 2MB 轮转的历史日志
+├── .cache/                           # 运行时生成，已忽略
+│   └── workbuddy-protector.bin       # WorkBuddy 解密密钥缓存（DPAPI 加密）
+├── .analysis/                        # 本地分析临时目录（未入库，可删）
+└── .screenshots/                     # 本地截图临时目录（未入库，可删）
 ```
 
 ## 🚀 快速开始
@@ -60,6 +81,10 @@
 
 > 所有交互步骤都支持输入 `0` 返回上一步（主菜单的 `0` 为退出）；输入有误时会停留在当前步骤重新提示。
 
+### 管理账号（菜单 5）
+
+在菜单选择 `5. 管理账号`，可查看账号列表、重命名或删除。覆盖登录态与删除账号前都会自动备份到 `TraeAccounts\.backup`，误操作可从这里恢复。
+
 ### 3. 立即签到
 
 在菜单里选择 `2. 立即签到`。也可以直接在命令行运行：
@@ -67,6 +92,8 @@
 ```powershell
 node .\src\trae.js --checkin
 ```
+
+> 有任何账号失败时，`--checkin` 返回退出码 `1`（全部成功为 `0`），方便计划任务或外部脚本判断结果。签到进程带互斥锁，手动与计划任务同时运行时，后启动的会跳过本次。
 
 ## 🔗 复用客户端登录态（功能 4：提取信息）
 

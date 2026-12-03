@@ -19,6 +19,7 @@ const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
+const net = require('./net');
 
 // ---------------- 固定配置（来自客户端 product.json） ----------------
 const CONFIG = {
@@ -138,7 +139,7 @@ function normalizeTime(value, fallbackMs) {
 }
 
 async function postJson(url, token, body) {
-    const res = await fetch(url, {
+    const { status, text } = await net.fetchText(url, {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json',
@@ -146,14 +147,13 @@ async function postJson(url, token, body) {
         },
         body: JSON.stringify(body)
     });
-    const text = await res.text();
     let json;
     try {
         json = JSON.parse(text);
     } catch (e) {
-        throw fail('http', String(res.status), '服务端返回了非 JSON 内容', text.slice(0, 300));
+        throw fail('http', String(status), '服务端返回了非 JSON 内容', text.slice(0, 300));
     }
-    return { status: res.status, json };
+    return { status, json };
 }
 
 // ---------------- 换票 / 用户信息 ----------------

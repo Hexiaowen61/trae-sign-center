@@ -1,0 +1,16 @@
+{
+  "name": "trae-sign-center",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Trae CN / WorkBuddy 每日签到中心",
+  "main": "src/trae.js",
+  "scripts": {
+    "start": "node src/trae.js",
+    "checkin": "node src/trae.js --checkin",
+    "login": "node src/trae.js --login",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
