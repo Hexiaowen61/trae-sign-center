@@ -213,28 +213,39 @@ function randomHex(length) {
     return out.slice(0, length);
 }
 
-// ---------------- 添加账号 ----------------
+// 添加账号 ----------------
+const BACK = Symbol('back');
+
 async function addTraeAccount() {
     section('Trae CN - 添加账号');
     const defaultName = nextAccountName();
-    const input = await ask(`  请输入账号备注名（直接回车使用 ${defaultName}）: `);
-    if (rlClosed) return false;
-    const name = input || defaultName;
+    let name;
 
-    if (/[\\/:*?"<>|]/.test(name)) {
-        fail('名称包含非法字符 \\ / : * ? " < > |，请重新输入。');
-        return false;
+    while (true) {
+        const input = await ask(`  请输入账号备注名（0 返回上一步，直接回车使用 ${defaultName}）: `);
+        if (rlClosed) return false;
+        if (input === '0') return BACK;
+        name = input || defaultName;
+
+        if (/[\\/:*?"<>|]/.test(name)) {
+            fail('名称包含非法字符 \\ / : * ? " < > |，请重新输入。');
+            continue;
+        }
+
+        const exists = fs.existsSync(path.join(DATA_DIR, `${name}.json`));
+        if (exists) {
+            const answer = await ask(`  账号 [${name}] 已存在，是否覆盖登录态？(y/N，0 重新输入): `);
+            if (rlClosed) return false;
+            if (answer === '0') continue;
+            if (!/^y/i.test(answer)) {
+                warn(`已跳过 ${name}，请换一个名称。`);
+                continue;
+            }
+        }
+        break;
     }
 
     const file = path.join(DATA_DIR, `${name}.json`);
-    if (fs.existsSync(file)) {
-        const answer = await ask(`  账号 [${name}] 已存在，是否覆盖登录态？(y/N): `);
-        if (rlClosed) return false;
-        if (!/^y/i.test(answer)) {
-            warn(`已跳过 ${name}，请换一个名称。`);
-            return false;
-        }
-    }
 
     console.log('');
     warn('正在打开浏览器，请在页面中完成登录（扫码或短信）...');
@@ -263,24 +274,33 @@ async function addTraeAccount() {
 async function addWorkBuddyAccount() {
     section('WorkBuddy - 添加账号');
     const defaultName = nextAccountName();
-    const input = await ask(`  请输入账号备注名（直接回车使用 ${defaultName}）: `);
-    if (rlClosed) return false;
-    const name = input || defaultName;
+    let name;
 
-    if (/[\\/:*?"<>|]/.test(name)) {
-        fail('名称包含非法字符 \\ / : * ? " < > |，请重新输入。');
-        return false;
+    while (true) {
+        const input = await ask(`  请输入账号备注名（0 返回上一步，直接回车使用 ${defaultName}）: `);
+        if (rlClosed) return false;
+        if (input === '0') return BACK;
+        name = input || defaultName;
+
+        if (/[\\/:*?"<>|]/.test(name)) {
+            fail('名称包含非法字符 \\ / : * ? " < > |，请重新输入。');
+            continue;
+        }
+
+        const exists = fs.existsSync(path.join(DATA_DIR, `${name}.json`));
+        if (exists) {
+            const answer = await ask(`  账号 [${name}] 已存在，是否覆盖登录态？(y/N，0 重新输入): `);
+            if (rlClosed) return false;
+            if (answer === '0') continue;
+            if (!/^y/i.test(answer)) {
+                warn(`已跳过 ${name}，请换一个名称。`);
+                continue;
+            }
+        }
+        break;
     }
 
     const file = path.join(DATA_DIR, `${name}.json`);
-    if (fs.existsSync(file)) {
-        const answer = await ask(`  账号 [${name}] 已存在，是否覆盖登录态？(y/N): `);
-        if (rlClosed) return false;
-        if (!/^y/i.test(answer)) {
-            warn(`已跳过 ${name}，请换一个名称。`);
-            return false;
-        }
-    }
 
     console.log('');
     warn('正在打开浏览器，请在页面中完成登录（扫码或短信）...');
@@ -311,16 +331,17 @@ async function addAccounts() {
         console.log('  请选择签到对象：');
         console.log('    1. Trae CN（打开浏览器登录，脚本自动续期）');
         console.log('    2. WorkBuddy（打开浏览器登录，脚本自动续期）');
-        const vendorInput = await ask('  请选择 [1-2]（直接回车使用 1）: ');
-        if (rlClosed) break;
+        const vendorInput = await ask('  请选择 [1-2]（0 返回主菜单，直接回车使用 1）: ');
+        if (rlClosed || vendorInput === '0') break;
 
         const vendor = vendorInput === '2' ? VENDOR_WORKBUDDY : VENDOR_TRAE;
         const success = vendor === VENDOR_WORKBUDDY ? await addWorkBuddyAccount() : await addTraeAccount();
+        if (success === BACK) continue;
         if (success) added++;
 
         console.log('');
-        const again = await ask('  继续添加下一个账号？(Y/n): ');
-        if (rlClosed || /^n/i.test(again)) break;
+        const again = await ask('  继续添加下一个账号？(Y/n，0 返回主菜单): ');
+        if (rlClosed || again === '0' || /^n/i.test(again)) break;
     }
 
     console.log('');
@@ -397,8 +418,8 @@ async function extractAccountInfo() {
     banner('提取信息 - 选择平台');
     console.log('  1. Trae CN（客户端登录态 + 设备信息）');
     console.log('  2. WorkBuddy（客户端登录态，自动解密）');
-    const input = await ask('  请选择 [1-2]（直接回车使用 1）: ');
-    if (rlClosed) return;
+    const input = await ask('  请选择 [1-2]（0 返回主菜单，直接回车使用 1）: ');
+    if (rlClosed || input === '0') return;
     if (input === '2') return extractWorkBuddyInfo();
     return extractTraeInfo();
 }
@@ -463,200 +484,238 @@ function scanWorkBuddyClientLogins(source) {
 async function extractWorkBuddyInfo() {
     section('WorkBuddy - 提取客户端登录态');
 
-    const fallbackPath = WB_CLIENT_AUTH_DIR || '（LOCALAPPDATA 未设置）';
-    console.log('');
-    const pathInput = await ask(`  请输入客户端登录态路径（回车使用默认）:\n  ${fallbackPath}\n  > `);
-    if (rlClosed) return;
-
-    const source = resolveWorkBuddyPath(pathInput);
-    if (!source) {
-        fail('未找到 WorkBuddy 登录态，请检查路径（需指向 auth 目录或其下的 .info 文件）。');
-        return;
-    }
-    note(`读取来源 : ${source}`);
-
-    const found = scanWorkBuddyClientLogins(source);
-    if (found.error) {
-        fail(found.error);
-        note('请先打开 WorkBuddy 客户端并登录后再试。');
-        return;
-    }
-
-    console.log('');
-    found.list.forEach((item, i) => {
-        console.log(`  ${i + 1}. ${item.who}`);
-        note(`有效期至 : ${item.expiresAt ? formatLocal(new Date(item.expiresAt).toISOString()) : '未知'}`);
-        note(`登录态   : ${item.encrypted ? yellow('已加密（$wbEncrypted）') : '明文'}`);
-        note(`文件     : ${item.file}`);
-    });
-
-    console.log('');
-    note('正在获取客户端解密密钥（优先使用本机缓存）...');
-
-    let sessions;
-    try {
-        sessions = await wbEngine.extractClientSessions(source);
-    } catch (e) {
-        warn(e.message);
-        note('首次提取需要 WorkBuddy 客户端正在运行；之后会复用本机缓存（DPAPI 加密），客户端未开也能提取。');
-        note('若客户端升级导致密钥变化，请重新打开客户端后再试。');
-        note('也可以改用「1. 添加账号 → 2. WorkBuddy」通过浏览器登录。');
-        return;
-    }
-
-    if (!sessions.length) {
-        fail('没有可解密的客户端登录态。');
-        return;
-    }
-
-    let chosen = sessions[0];
-    if (sessions.length > 1) {
+    while (true) {
+        const fallbackPath = WB_CLIENT_AUTH_DIR || '（LOCALAPPDATA 未设置）';
         console.log('');
-        console.log('  检测到多个可提取账号：');
-        sessions.forEach((item, i) => {
-            console.log(`    ${i + 1}. ${workBuddyClientWho(item.account)}`);
-        });
-        const pickInput = await ask(`  请选择要提取的账号序号 [1-${sessions.length}]（直接回车使用 1）: `);
+        const pathInput = await ask(`  请输入客户端登录态路径（0 返回上一步）:\n  ${fallbackPath}\n  > `);
         if (rlClosed) return;
-        const pick = pickInput ? Number(pickInput) : 1;
-        if (!Number.isInteger(pick) || pick < 1 || pick > sessions.length) {
-            fail('序号无效，已取消。');
-            return;
+        if (pathInput === '0') return;
+
+        const source = resolveWorkBuddyPath(pathInput);
+        if (!source) {
+            fail('未找到 WorkBuddy 登录态，请检查路径（需指向 auth 目录或其下的 .info 文件）。');
+            continue;
         }
-        chosen = sessions[pick - 1];
-    }
+        note(`读取来源 : ${source}`);
 
-    section('提取到的信息');
-    console.log(`  账号     : ${workBuddyClientWho(chosen.account)}`);
-    console.log(`  用户ID   : ${chosen.account.uid || '未知'}`);
-    if (chosen.account.uin) console.log(`  uin      : ${chosen.account.uin}`);
-    const expiresAt = Number(chosen.auth.expiresAt || 0);
-    console.log(`  有效期至 : ${expiresAt ? formatLocal(new Date(expiresAt).toISOString()) : '未知'}`);
-    if (expiresAt && expiresAt < Date.now()) {
-        warn('客户端登录态已过期，请先在客户端刷新后再提取。');
-    }
+        const found = scanWorkBuddyClientLogins(source);
+        if (found.error) {
+            fail(found.error);
+            note('请先打开 WorkBuddy 客户端并登录后再试。');
+            continue;
+        }
 
-    const accounts = accountFiles().map(f => path.basename(f, '.json'));
-    const fallback = accounts.length > 0 ? accounts[0] : '号1';
-    console.log('');
-    const input = await ask(`  请输入保存名称（对应账号文件名，直接回车使用 ${fallback}）: `);
-    if (rlClosed) return;
+        console.log('');
+        found.list.forEach((item, i) => {
+            console.log(`  ${i + 1}. ${item.who}`);
+            note(`有效期至 : ${item.expiresAt ? formatLocal(new Date(item.expiresAt).toISOString()) : '未知'}`);
+            note(`登录态   : ${item.encrypted ? yellow('已加密（$wbEncrypted）') : '明文'}`);
+            note(`文件     : ${item.file}`);
+        });
 
-    const name = normalizeAccountName(input) || fallback;
-    if (/[\\/:*?"<>|]/.test(name)) {
-        fail('名称包含非法字符 \\ / : * ? " < > |，已取消。');
+        console.log('');
+        note('正在获取客户端解密密钥（优先使用本机缓存）...');
+
+        let sessions;
+        try {
+            sessions = await wbEngine.extractClientSessions(source);
+        } catch (e) {
+            warn(e.message);
+            note('首次提取需要 WorkBuddy 客户端正在运行；之后会复用本机缓存（DPAPI 加密），客户端未开也能提取。');
+            note('若客户端升级导致密钥变化，请重新打开客户端后再试。');
+            note('也可以改用「1. 添加账号 → 2. WorkBuddy」通过浏览器登录。');
+            continue;
+        }
+
+        if (!sessions.length) {
+            fail('没有可解密的客户端登录态。');
+            continue;
+        }
+
+        let chosen = sessions[0];
+        if (sessions.length > 1) {
+            console.log('');
+            console.log('  检测到多个可提取账号：');
+            sessions.forEach((item, i) => {
+                console.log(`    ${i + 1}. ${workBuddyClientWho(item.account)}`);
+            });
+
+            let picked = false;
+            while (!picked) {
+                const pickInput = await ask(`  请选择要提取的账号序号 [1-${sessions.length}]（0 返回上一步，直接回车使用 1）: `);
+                if (rlClosed) return;
+                if (pickInput === '0') break;
+
+                const pick = pickInput ? Number(pickInput) : 1;
+                if (!Number.isInteger(pick) || pick < 1 || pick > sessions.length) {
+                    fail('序号无效，请重新输入。');
+                    continue;
+                }
+                chosen = sessions[pick - 1];
+                picked = true;
+            }
+            if (!picked) continue;
+        }
+
+        section('提取到的信息');
+        console.log(`  账号     : ${workBuddyClientWho(chosen.account)}`);
+        console.log(`  用户ID   : ${chosen.account.uid || '未知'}`);
+        if (chosen.account.uin) console.log(`  uin      : ${chosen.account.uin}`);
+        const expiresAt = Number(chosen.auth.expiresAt || 0);
+        console.log(`  有效期至 : ${expiresAt ? formatLocal(new Date(expiresAt).toISOString()) : '未知'}`);
+        if (expiresAt && expiresAt < Date.now()) {
+            warn('客户端登录态已过期，请先在客户端刷新后再提取。');
+        }
+
+        const accounts = accountFiles().map(f => path.basename(f, '.json'));
+        const fallback = accounts.length > 0 ? accounts[0] : '号1';
+        console.log('');
+
+        let name = null;
+        while (true) {
+            const input = await ask(`  请输入保存名称（0 返回上一步，直接回车使用 ${fallback}）: `);
+            if (rlClosed) return;
+            if (input === '0') break;
+
+            const candidate = normalizeAccountName(input) || fallback;
+            if (/[\\/:*?"<>|]/.test(candidate)) {
+                fail('名称包含非法字符 \\ / : * ? " < > |，请重新输入。');
+                continue;
+            }
+
+            const existing = path.join(DATA_DIR, `${candidate}.json`);
+            if (fs.existsSync(existing)) {
+                const answer = await ask(`  ${candidate}.json 已存在，是否覆盖？(y/N，0 重新输入): `);
+                if (rlClosed) return;
+                if (answer === '0') continue;
+                if (!/^y/i.test(answer)) {
+                    warn('已取消，未做任何修改。');
+                    return;
+                }
+            }
+            name = candidate;
+            break;
+        }
+        if (!name) continue;
+
+        const file = path.join(DATA_DIR, `${name}.json`);
+        wbEngine.saveClientSession(file, chosen.auth, chosen.account, chosen.file);
+
+        ok(`已保存 : TraeAccounts\\${name}.json（登录态）`);
+        note('该账号直接沿用客户端登录态，无需在浏览器中登录。');
+        warn('与客户端共用同一登录态：客户端续期后建议重新提取，脚本不会自动续期。');
         return;
     }
-
-    const file = path.join(DATA_DIR, `${name}.json`);
-    if (fs.existsSync(file)) {
-        const answer = await ask(`  ${name}.json 已存在，是否覆盖？(y/N): `);
-        if (rlClosed) return;
-        if (!/^y/i.test(answer)) {
-            warn('已取消，未做任何修改。');
-            return;
-        }
-    }
-
-    wbEngine.saveClientSession(file, chosen.auth, chosen.account, chosen.file);
-
-    ok(`已保存 : TraeAccounts\\${name}.json（登录态）`);
-    note('该账号直接沿用客户端登录态，无需在浏览器中登录。');
-    warn('与客户端共用同一登录态：客户端续期后建议重新提取，脚本不会自动续期。');
 }
 
 async function extractTraeInfo() {
     banner('Trae CN - 提取信息');
 
-    const fallbackPath = defaultStoragePath();
-    console.log('');
-    const pathInput = await ask(`  请输入客户端登录态路径（回车使用默认）:\n  ${fallbackPath}\n  > `);
-    if (rlClosed) return;
-
-    const storagePath = resolveStoragePath(pathInput);
-    if (!storagePath) {
-        fail('未找到客户端登录态文件，请检查路径（需指向 storage.json 或其上级目录）。');
-        return;
-    }
-    note(`读取来源 : ${storagePath}`);
-
-    let storage;
-    try {
-        storage = JSON.parse(fs.readFileSync(storagePath, 'utf8'));
-    } catch (e) {
-        fail('客户端登录态文件无法解析，可能已损坏。');
-        return;
-    }
-
-    const info = readClientLogin(storage);
-    if (info.error) {
-        fail(info.error);
-        return;
-    }
-    const { tokenBlob, deviceId, machineId, deviceKeys, auth } = info;
-
-    section('提取到的信息');
-    console.log(`  账号     : ${(auth.account && auth.account.username) || '未知'}`);
-    console.log(`  用户ID   : ${auth.userId || '未知'}`);
-    console.log(`  设备ID   : ${deviceId}`);
-    console.log(`  机器码   : ${machineId}`);
-    console.log(`  有效期至 : ${formatLocal(auth.expiredAt)}`);
-    if (!/^\d{15}$/.test(deviceId)) {
-        warn('设备ID不是 15 位纯数字，签到接口可能判定为非法设备（9074）。');
-    }
-    if (auth.expiredAt && new Date(auth.expiredAt).getTime() < Date.now()) {
-        warn('客户端登录态已过期，请先在客户端重新登录后再提取。');
-    }
-
-    const accounts = accountFiles().map(f => path.basename(f, '.json'));
-    const fallback = accounts.length > 0 ? accounts[0] : '号1';
-    console.log('');
-    const input = await ask(`  请输入保存名称（对应账号文件名，直接回车使用 ${fallback}）: `);
-    if (rlClosed) return;
-
-    const name = normalizeAccountName(input) || fallback;
-    if (/[\\/:*?"<>|]/.test(name)) {
-        fail('名称包含非法字符 \\ / : * ? " < > |，已取消。');
-        return;
-    }
-
-    const accountFile = path.join(DATA_DIR, `${name}.json`);
-    const deviceFile = path.join(DATA_DIR, `${name}.device.json`);
-    const existing = [accountFile, deviceFile].filter(f => fs.existsSync(f));
-    if (existing.length > 0) {
-        const list = existing.map(f => path.basename(f)).join('、');
-        const answer = await ask(`  ${list} 已存在，是否覆盖？(y/N): `);
+    while (true) {
+        const fallbackPath = defaultStoragePath();
+        console.log('');
+        const pathInput = await ask(`  请输入客户端登录态路径（0 返回上一步）:\n  ${fallbackPath}\n  > `);
         if (rlClosed) return;
-        if (!/^y/i.test(answer)) {
-            warn('已取消，未做任何修改。');
-            return;
+        if (pathInput === '0') return;
+
+        const storagePath = resolveStoragePath(pathInput);
+        if (!storagePath) {
+            fail('未找到客户端登录态文件，请检查路径（需指向 storage.json 或其上级目录）。');
+            continue;
         }
+        note(`读取来源 : ${storagePath}`);
+
+        let storage;
+        try {
+            storage = JSON.parse(fs.readFileSync(storagePath, 'utf8'));
+        } catch (e) {
+            fail('客户端登录态文件无法解析，可能已损坏。');
+            continue;
+        }
+
+        const info = readClientLogin(storage);
+        if (info.error) {
+            fail(info.error);
+            continue;
+        }
+        const { tokenBlob, deviceId, machineId, deviceKeys, auth } = info;
+
+        section('提取到的信息');
+        console.log(`  账号     : ${(auth.account && auth.account.username) || '未知'}`);
+        console.log(`  用户ID   : ${auth.userId || '未知'}`);
+        console.log(`  设备ID   : ${deviceId}`);
+        console.log(`  机器码   : ${machineId}`);
+        console.log(`  有效期至 : ${formatLocal(auth.expiredAt)}`);
+        if (!/^\d{15}$/.test(deviceId)) {
+            warn('设备ID不是 15 位纯数字，签到接口可能判定为非法设备（9074）。');
+        }
+        if (auth.expiredAt && new Date(auth.expiredAt).getTime() < Date.now()) {
+            warn('客户端登录态已过期，请先在客户端重新登录后再提取。');
+        }
+
+        const accounts = accountFiles().map(f => path.basename(f, '.json'));
+        const fallback = accounts.length > 0 ? accounts[0] : '号1';
+        console.log('');
+
+        let name = null;
+        while (true) {
+            const input = await ask(`  请输入保存名称（0 返回上一步，直接回车使用 ${fallback}）: `);
+            if (rlClosed) return;
+            if (input === '0') break;
+
+            const candidate = normalizeAccountName(input) || fallback;
+            if (/[\\/:*?"<>|]/.test(candidate)) {
+                fail('名称包含非法字符 \\ / : * ? " < > |，请重新输入。');
+                continue;
+            }
+
+            const accountFile = path.join(DATA_DIR, `${candidate}.json`);
+            const deviceFile = path.join(DATA_DIR, `${candidate}.device.json`);
+            const existing = [accountFile, deviceFile].filter(f => fs.existsSync(f));
+            if (existing.length > 0) {
+                const list = existing.map(f => path.basename(f)).join('、');
+                const answer = await ask(`  ${list} 已存在，是否覆盖？(y/N，0 重新输入): `);
+                if (rlClosed) return;
+                if (answer === '0') continue;
+                if (!/^y/i.test(answer)) {
+                    warn('已取消，未做任何修改。');
+                    return;
+                }
+            }
+            name = candidate;
+            break;
+        }
+        if (!name) continue;
+
+        const accountFile = path.join(DATA_DIR, `${name}.json`);
+        const deviceFile = path.join(DATA_DIR, `${name}.device.json`);
+
+        // 设备信息：token 与本设备同源，无需 token_device_id
+        fs.writeFileSync(deviceFile, JSON.stringify({ device_id: deviceId, machine_id: machineId }, null, 2) + '\n', 'utf8');
+
+        // 账号信息：原样沿用客户端登录态 + 客户端设备密钥，续期时可与登录态匹配
+        const accountStorage = {
+            [AUTH_KEY]: tokenBlob,
+            traeSignCenter: {
+                publicKey: deviceKeys.publicKey,
+                privateKey: deviceKeys.privateKey,
+                consoleHost: engine.CONFIG.consoleHost,
+                apiHost: engine.CONFIG.apiHost,
+                clientId: engine.CONFIG.clientId,
+                source: 'client',
+                extractedFrom: storagePath,
+                extractedAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString()
+            }
+        };
+        fs.writeFileSync(accountFile, JSON.stringify(accountStorage, null, 2), 'utf8');
+
+        ok(`已保存 : TraeAccounts\\${name}.json（登录态与设备密钥）`);
+        ok(`已保存 : TraeAccounts\\${name}.device.json（设备ID与机器码）`);
+        note('该账号直接沿用客户端登录态，无需在浏览器中登录。');
+        warn('与客户端共用同一登录态：任一方续期都会刷新令牌，另一方需重新提取。');
+        return;
     }
-
-    // 设备信息：token 与本设备同源，无需 token_device_id
-    fs.writeFileSync(deviceFile, JSON.stringify({ device_id: deviceId, machine_id: machineId }, null, 2) + '\n', 'utf8');
-
-    // 账号信息：原样沿用客户端登录态 + 客户端设备密钥，续期时可与登录态匹配
-    const accountStorage = {
-        [AUTH_KEY]: tokenBlob,
-        traeSignCenter: {
-            publicKey: deviceKeys.publicKey,
-            privateKey: deviceKeys.privateKey,
-            consoleHost: engine.CONFIG.consoleHost,
-            apiHost: engine.CONFIG.apiHost,
-            clientId: engine.CONFIG.clientId,
-            source: 'client',
-            extractedFrom: storagePath,
-            extractedAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString()
-        }
-    };
-    fs.writeFileSync(accountFile, JSON.stringify(accountStorage, null, 2), 'utf8');
-
-    ok(`已保存 : TraeAccounts\\${name}.json（登录态与设备密钥）`);
-    ok(`已保存 : TraeAccounts\\${name}.device.json（设备ID与机器码）`);
-    note('该账号直接沿用客户端登录态，无需在浏览器中登录。');
-    warn('与客户端共用同一登录态：任一方续期都会刷新令牌，另一方需重新提取。');
 }
 
 // ---------------- 签到 ----------------
