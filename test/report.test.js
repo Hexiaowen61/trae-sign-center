@@ -51,6 +51,17 @@ test('buildReport 汇总两个平台并计算合计', () => {
     assert.match(report, /总池 10,305\.00 \| 消耗 4,929\.50 \| 剩余 5,375\.50/);
 });
 
+test('本次新签计入今日已签', () => {
+    const stats = {
+        trae: statsOf({ total: 1, newChecked: 1, amount: 100, remain: 100 }),
+        workbuddy: statsOf({ total: 1, newChecked: 1, creditTotal: 100, creditRemain: 100 })
+    };
+    const report = buildReport(stats, 0);
+
+    assert.strictEqual((report.match(/今日已签 1 \| 异常 0/g) || []).length, 2);
+    assert.match(report, /\[合计\] 账号 2 \| 本次新签 2 \| 今日已签 2 \| 异常 0/);
+});
+
 test('buildReport 只统计存在的平台且带异常数', () => {
     const stats = {
         trae: statsOf({ total: 2, alreadyChecked: 1, failed: 1, amount: 1000, consumed: 200, remain: 800 }),

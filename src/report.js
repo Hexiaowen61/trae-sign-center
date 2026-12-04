@@ -30,10 +30,11 @@ function vendorReportLines(vendor, v) {
     const pool = vendor === VENDOR_TRAE ? v.amount : v.creditTotal;
     const used = vendor === VENDOR_TRAE ? v.consumed : v.creditUsed;
     const remain = vendor === VENDOR_TRAE ? v.remain : v.creditRemain;
+    const todayChecked = v.alreadyChecked + v.newChecked;
 
     return [
         `  [${VENDOR_LABEL[vendor]}]`,
-        `  账号分布 : 共 ${v.total} 个 | 本次新签 ${v.newChecked} | 今日已签 ${v.alreadyChecked} | 异常 ${v.failed}`,
+        `  账号分布 : 共 ${v.total} 个 | 本次新签 ${v.newChecked} | 今日已签 ${todayChecked} | 异常 ${v.failed}`,
         `  积分概览 : 总池 ${formatNumber(pool, 2)} | 消耗 ${formatNumber(used, 2)} | 剩余 ${formatNumber(remain, 2)}`
     ];
 }
@@ -44,7 +45,8 @@ function buildReport(stats, failedTotal) {
     const totals = {
         total: stats.trae.total + stats.workbuddy.total,
         newChecked: stats.trae.newChecked + stats.workbuddy.newChecked,
-        already: stats.trae.alreadyChecked + stats.workbuddy.alreadyChecked,
+        already: (stats.trae.alreadyChecked + stats.trae.newChecked)
+            + (stats.workbuddy.alreadyChecked + stats.workbuddy.newChecked),
         failed: failedTotal,
         pool: stats.trae.amount + stats.workbuddy.creditTotal,
         used: stats.trae.consumed + stats.workbuddy.creditUsed,
